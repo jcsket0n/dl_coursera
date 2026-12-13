@@ -11,6 +11,8 @@ import requests
 import urllib3
 import jinja2
 
+from tqdm import tqdm
+
 from .resource import load_resource
 
 
@@ -100,8 +102,26 @@ class DownloaderBuiltin(DownloaderTS):
 
             tmp = filename + '.part'
             r.raw.decode_content = True
-            with open(tmp, 'wb') as ofs:
-                shutil.copyfileobj(r.raw, ofs, 1024 * 1024)
+            name = os.path.basename(filename)
+            if len(name) > 40:
+                name = name[:18] + '...' + name[-19:]
+            with open(tmp, 'wb') as ofs, tqdm(
+                total=expected,
+                desc=name,
+                unit='B',
+                unit_scale=True,
+                unit_divisor=1024,
+                position=1,
+                leave=False,
+                dynamic_ncols=True,
+                mininterval=0.5,
+            ) as bar:
+                while True:
+                    chunk = r.raw.read(256 * 1024)
+                    if not chunk:
+                        break
+                    ofs.write(chunk)
+                    bar.update(len(chunk))
 
         if expected is not None:
             actual = os.path.getsize(tmp)
