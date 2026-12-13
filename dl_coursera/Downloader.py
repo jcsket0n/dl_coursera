@@ -4,9 +4,11 @@ import sys
 import logging
 import shutil
 import re
+import time
 import xmlrpc.client
 
 import requests
+import urllib3
 import jinja2
 
 from .resource import load_resource
@@ -65,14 +67,78 @@ class DownloaderTS(Downloader):
 
 
 class DownloaderBuiltin(DownloaderTS):
+    # Attempts inside a single task (with exponential backoff). The task
+    # scheduler additionally re-queues a failed task up to `ttl` times.
+    _MAX_ATTEMPTS = 6
+    _MAX_BACKOFF = 60
+    _TIMEOUT = (30, 120)  # (connect, read) seconds
+
+    @staticmethod
+    def _expected_size(r):
+        """Size of the decoded body, or None if it can not be known."""
+        enc = r.headers.get('Content-Encoding', 'identity').strip().lower()
+        if enc not in ('', 'identity'):
+            return None
+        try:
+            return int(r.headers['Content-Length'])
+        except (KeyError, ValueError):
+            return None
+
+    def _dl_once(self, url, filename):
+        with requests.get(url, stream=True, timeout=self._TIMEOUT) as r:
+            r.raise_for_status()
+            expected = self._expected_size(r)
+
+            # Skip files that are already completely downloaded
+            if (
+                expected is not None
+                and os.path.isfile(filename)
+                and os.path.getsize(filename) == expected
+            ):
+                logging.info('skip existing file: %s' % filename)
+                return
+
+            tmp = filename + '.part'
+            r.raw.decode_content = True
+            with open(tmp, 'wb') as ofs:
+                shutil.copyfileobj(r.raw, ofs, 1024 * 1024)
+
+        if expected is not None:
+            actual = os.path.getsize(tmp)
+            if actual != expected:
+                raise IOError(
+                    'incomplete download: %d/%d bytes: %s' % (actual, expected, url)
+                )
+        os.replace(tmp, filename)
+
     def _dl(self, *, url, filename):
         os.makedirs(os.path.dirname(filename), exist_ok=True)
 
-        with requests.get(url, stream=True) as r:
-            r.raise_for_status()
-            r.raw.decode_content = True
-            with open(filename, 'wb') as ofs:
-                shutil.copyfileobj(r.raw, ofs)
+        for attempt in range(1, self._MAX_ATTEMPTS + 1):
+            try:
+                self._dl_once(url, filename)
+                return
+            except (
+                requests.exceptions.RequestException,
+                urllib3.exceptions.HTTPError,  # raised when reading r.raw
+                OSError,
+            ) as e:
+                # Client errors (except 429) will not be fixed by retrying
+                resp = getattr(e, 'response', None)
+                if (
+                    resp is not None
+                    and 400 <= resp.status_code < 500
+                    and resp.status_code != 429
+                ):
+                    raise
+                if attempt == self._MAX_ATTEMPTS:
+                    raise
+                delay = min(self._MAX_BACKOFF, 2**attempt)
+                logging.warning(
+                    '[attempt %d/%d failed, retry in %ds] %s: %r'
+                    % (attempt, self._MAX_ATTEMPTS, delay, filename, e)
+                )
+                time.sleep(delay)
 
 
 class CheckExeMixIn:
