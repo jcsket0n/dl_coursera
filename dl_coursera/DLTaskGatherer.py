@@ -26,20 +26,27 @@ def _normalize_subtitle_lang(lang):
 
 
 class DLTaskGatherer:
-    def __init__(self, *, soc, outdir, subtitle_langs=None):
+    def __init__(self, *, soc, outdir, subtitle_langs=None, translate_to=None):
         # "soc" means "sepc or course"
         assert soc['type'] in ['Spec', 'Course']
 
         self._soc = soc
         self._outdir = outdir
         self._subtitle_langs = subtitle_langs
+        self._translate_to = translate_to.strip() if translate_to else None
 
         self._et = ExploringTree()
         self._resource_node = self._et.see('%s/resource' % self._soc['slug'])
 
         self._dl_tasks = []
         self._file_tasks = []
+        self._translate_tasks = []
         self._playlist_entries = []
+        self._current_course_name = None
+
+    @property
+    def translate_tasks(self):
+        return self._translate_tasks
 
     def gather(self):
         (self._gather_spec if self._soc['type'] == 'Spec' else self._gather_course)(
@@ -95,6 +102,8 @@ class DLTaskGatherer:
         with self._et:
             self._down(course['slug'], i)
 
+            prev_course_name = self._current_course_name
+            self._current_course_name = course.get('name') or course.get('slug')
             self._playlist_entries = []
             self._gather_course_references(course)
 
@@ -102,6 +111,7 @@ class DLTaskGatherer:
                 self._gather_module(module, _i)
 
             self._gather_playlist()
+            self._current_course_name = prev_course_name
 
     def _gather_course_references(self, course):
         with self._et:
@@ -179,13 +189,68 @@ class DLTaskGatherer:
         subtitles = video.get('subtitles')
         if not subtitles and video.get('url_subtitle') is not None:
             subtitles = {'en': video['url_subtitle']}
+        subtitles = subtitles or {}
 
-        selected = self._select_subtitles(subtitles or {})
-        for lang, url in selected:
-            if len(selected) == 1:
-                filename = '%02d@.srt' % (i + 1)
+        selected = self._select_subtitles(subtitles)
+
+        if self._translate_to:
+            available = {}
+            for lang, url in subtitles.items():
+                key = _normalize_subtitle_lang(lang)
+                available.setdefault(key, (lang, url))
+
+            target_key = _normalize_subtitle_lang(self._translate_to)
+            selected_keys = {_normalize_subtitle_lang(lang) for lang, _ in selected}
+
+            if target_key in available:
+                # Official target-language subtitle exists; download it directly.
+                if target_key not in selected_keys:
+                    selected.append(available[target_key])
+                    selected_keys.add(target_key)
             else:
+                # Official target-language subtitle missing; download best source and translate.
+                src_pair = None
+                if 'en' in available:
+                    src_pair = available['en']
+                elif selected:
+                    src_pair = selected[0]
+                elif available:
+                    src_pair = next(iter(available.values()))
+
+                if src_pair is None:
+                    logging.warning(
+                        'no subtitle available to translate for video: %s',
+                        video_node.abspath()[1:],
+                    )
+                else:
+                    src_lang, src_url = src_pair
+                    src_key = _normalize_subtitle_lang(src_lang)
+                    if src_key not in selected_keys:
+                        selected.append((src_lang, src_url))
+                        selected_keys.add(src_key)
+
+                    src_rel = self._see('%02d@.%s.srt' % (i + 1, src_lang))
+                    dst_rel = self._see('%02d@.%s.srt' % (i + 1, self._translate_to))
+                    context = ' / '.join(
+                        x for x in (self._current_course_name, title) if x
+                    )
+                    self._translate_tasks.append(
+                        {
+                            'type': 'srt',
+                            'src': self._path(src_rel),
+                            'dst': self._path(dst_rel),
+                            'src_lang': src_lang,
+                            'dst_lang': self._translate_to,
+                            'context': context,
+                        }
+                    )
+
+        use_lang_suffix = len(selected) > 1 or bool(self._translate_to)
+        for lang, url in selected:
+            if use_lang_suffix:
                 filename = '%02d@.%s.srt' % (i + 1, lang)
+            else:
+                filename = '%02d@.srt' % (i + 1)
             self._add_dl_task(url, self._see(filename))
 
     def _gather_playlist(self):
@@ -255,9 +320,26 @@ class DLTaskGatherer:
             resource_path=self._resource_path(),
             title='%s' % supplement['name'],
         ).encode('UTF-8')
-        self._add_file_task(
-            data, self._see('%02d@%s.html' % (i + 1, supplement['slug']))
-        )
+        html_rel = self._see('%02d@%s.html' % (i + 1, supplement['slug']))
+        self._add_file_task(data, html_rel)
+
+        if self._translate_to:
+            dst_rel = self._see(
+                '%02d@%s.%s.html' % (i + 1, supplement['slug'], self._translate_to)
+            )
+            context = ' / '.join(
+                x for x in (self._current_course_name, supplement.get('name')) if x
+            )
+            self._translate_tasks.append(
+                {
+                    'type': 'html',
+                    'src': self._path(html_rel),
+                    'dst': self._path(dst_rel),
+                    'src_lang': None,
+                    'dst_lang': self._translate_to,
+                    'context': context,
+                }
+            )
 
         for asset in cml['assets']:
             self._gather_asset(asset)

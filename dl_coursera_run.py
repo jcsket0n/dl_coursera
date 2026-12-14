@@ -21,6 +21,13 @@ from dl_coursera.lib.TaskScheduler import TaskScheduler
 from dl_coursera.Crawler import Crawler, login
 from dl_coursera.DLTaskGatherer import DLTaskGatherer
 from dl_coursera.Downloader import DownloaderBuiltin
+from dl_coursera.Translator import (
+    DEFAULT_TRANSLATE_CONFIG_FILENAME,
+    OpenAICompatibleTranslator,
+    discover_local_translation_tasks,
+    load_translate_config,
+    run_translation_tasks,
+)
 from dl_coursera.define import *
 
 
@@ -165,10 +172,26 @@ def crawl(cookies_file, slug, outdir, is_spec, include_quiz=False):
     return soc
 
 
-def gather_dl_tasks(outdir, soc, subtitle_langs=None):
-    return DLTaskGatherer(
-        soc=soc, outdir=outdir, subtitle_langs=subtitle_langs
-    ).gather()
+def gather_dl_tasks(outdir, soc, subtitle_langs=None, translate_to=None):
+    gatherer = DLTaskGatherer(
+        soc=soc,
+        outdir=outdir,
+        subtitle_langs=subtitle_langs,
+        translate_to=translate_to,
+    )
+    dl_tasks = gatherer.gather()
+    return dl_tasks, gatherer.translate_tasks
+
+
+def translate_files(translator, tasks, *, force=False, max_workers=2):
+    if not tasks:
+        return []
+    return run_translation_tasks(
+        translator,
+        tasks,
+        force=force,
+        max_workers=max_workers,
+    )
 
 
 def download(dl_tasks):
@@ -194,17 +217,14 @@ def download(dl_tasks):
             _cls_downloader(dl_tasks=dl_tasks, ts=ts).download()
 
 
-def config_logger(logfile: str):
+def config_logger(logfile: str = None):
     logger = logging.getLogger()
     for _ in list(logger.handlers):
         logger.removeHandler(_)
     logger.setLevel(logging.NOTSET)
 
     stderrHandler = logging.StreamHandler()
-    fileHandler = logging.FileHandler(filename=logfile, encoding='UTF-8', mode='w')
-
     logger.addHandler(stderrHandler)
-    logger.addHandler(fileHandler)
 
     formatter = logging.Formatter(
         fmt='%(asctime)s - %(levelname)s - %(message)s',
@@ -218,7 +238,11 @@ def config_logger(logfile: str):
         h.setLevel(level)
 
     _config_handler(stderrHandler, 'stderr', logging.ERROR)
-    _config_handler(fileHandler, 'file', logging.INFO)
+
+    if logfile is not None:
+        fileHandler = logging.FileHandler(filename=logfile, encoding='UTF-8', mode='w')
+        logger.addHandler(fileHandler)
+        _config_handler(fileHandler, 'file', logging.INFO)
 
 
 def main():
@@ -234,9 +258,10 @@ def main():
     )
     parser.add_argument(
         '--cookies',
-        required=True,
+        required=False,
+        default=None,
         metavar='COOKIES_FILE',
-        help='path of the cookies file',
+        help='path of the cookies file (required unless --translate-only is set)',
     )
     parser.add_argument(
         '--outdir', default='.', help="the output directory. Default: `.'"
@@ -261,11 +286,145 @@ def main():
         ),
     )
     parser.add_argument(
+        '--translate-to',
+        metavar='LANG',
+        default=None,
+        help=(
+            'target language for bilingual translation (e.g. `zh-CN\'). '
+            'Uses official subtitles when available; otherwise translates subtitles '
+            'and reading/quiz HTML files into bilingual output via an OpenAI-compatible API.'
+        ),
+    )
+    parser.add_argument(
+        '--translate-only',
+        action='store_true',
+        help=(
+            'skip crawling/downloading and translate existing .srt and .html files '
+            'under --outdir (or --outdir/<slug> if slug is provided)'
+        ),
+    )
+    parser.add_argument(
+        '--translate-config',
+        metavar='JSON_FILE',
+        default=None,
+        help=(
+            'path to local JSON config for OpenAI translation '
+            '(default: ./%s if present, or env DL_COURSERA_TRANSLATE_CONFIG)'
+            % DEFAULT_TRANSLATE_CONFIG_FILENAME
+        ),
+    )
+    parser.add_argument(
+        '--openai-base-url',
+        metavar='URL',
+        default=None,
+        help='OpenAI-compatible API base URL (overrides config file and OPENAI_BASE_URL)',
+    )
+    parser.add_argument(
+        '--openai-api-key',
+        metavar='KEY',
+        default=None,
+        help='OpenAI-compatible API key (overrides config file and OPENAI_API_KEY)',
+    )
+    parser.add_argument(
+        '--openai-model',
+        metavar='MODEL',
+        default=None,
+        help='OpenAI-compatible model name (overrides config file and OPENAI_MODEL)',
+    )
+    parser.add_argument(
+        '--translate-workers',
+        type=int,
+        default=None,
+        metavar='N',
+        help='number of concurrent translation workers (overrides config file; default: 2)',
+    )
+    parser.add_argument(
+        '--force-translate',
+        action='store_true',
+        help='re-translate even if target bilingual files already exist',
+    )
+    parser.add_argument(
         '--version', action='version', version='%%(prog)s %s' % dl_coursera.app_version
     )
-    parser.add_argument('slug', help='slug of the specialization/course')
+    parser.add_argument(
+        'slug',
+        nargs='?',
+        default=None,
+        help='slug of the specialization/course (optional when --translate-only is set)',
+    )
 
     args = vars(parser.parse_args())
+
+    translate_cfg = {}
+    if args['translate_to'] or args['translate_only'] or args['translate_config']:
+        try:
+            translate_cfg = load_translate_config(args['translate_config'])
+        except (OSError, ValueError) as e:
+            parser.error(str(e))
+
+    if args['translate_only'] and not args['translate_to']:
+        args['translate_to'] = translate_cfg.get('target_lang')
+
+    if args['translate_workers'] is None:
+        args['translate_workers'] = translate_cfg.get('workers', 2)
+
+    if args['translate_only']:
+        if not args['translate_to']:
+            parser.error(
+                '--translate-only requires --translate-to LANG (e.g. --translate-to zh-CN)'
+            )
+    else:
+        if not args['cookies']:
+            parser.error('the following arguments are required: --cookies')
+        if not args['slug']:
+            parser.error('the following arguments are required: slug')
+
+    translator = None
+    if args['translate_to']:
+        base_url = args['openai_base_url'] or translate_cfg.get('base_url')
+        api_key = (
+            args['openai_api_key']
+            if args['openai_api_key'] is not None
+            else translate_cfg.get('api_key')
+        )
+        model = args['openai_model'] or translate_cfg.get('model')
+        try:
+            translator = OpenAICompatibleTranslator(
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+            )
+        except ValueError as e:
+            parser.error(str(e))
+
+    outdir = args['outdir']
+    slug = args['slug']
+
+    if args['translate_only']:
+        config_logger(None)
+        target_dir = os.path.join(outdir, slug) if slug else outdir
+        if not os.path.isdir(target_dir):
+            parser.error('directory does not exist: %s' % target_dir)
+        translate_tasks = discover_local_translation_tasks(
+            target_dir, args['translate_to']
+        )
+        failures = translate_files(
+            translator,
+            translate_tasks,
+            force=args['force_translate'],
+            max_workers=args['translate_workers'],
+        )
+        sys.stderr.flush()
+        if failures:
+            print(
+                'Finished with %d translation failure(s). Re-run to retry failed files.'
+                % len(failures),
+                file=sys.stderr,
+                flush=True,
+            )
+            sys.exit(1)
+        print('Done :-)')
+        return
 
     latest_version = get_latest_app_version()
     current_version = get_current_app_version()
@@ -275,8 +434,6 @@ def main():
         )
         print(msg, file=sys.stderr, flush=True)
 
-    outdir = args['outdir']
-    slug = args['slug']
     os.makedirs(_dir_cache(outdir, slug), exist_ok=True)
 
     config_logger(_file_log(outdir, slug))
@@ -284,11 +441,30 @@ def main():
 
     soc = crawl(args['cookies'], slug, outdir, args['spec'], args['quiz'])
 
-    dl_tasks = gather_dl_tasks(outdir, soc, args['subtitles'])
+    dl_tasks, translate_tasks = gather_dl_tasks(
+        outdir, soc, args['subtitles'], translate_to=args['translate_to']
+    )
 
     download(dl_tasks)
 
+    failures = []
+    if translator is not None:
+        failures = translate_files(
+            translator,
+            translate_tasks,
+            force=args['force_translate'],
+            max_workers=args['translate_workers'],
+        )
+
     sys.stderr.flush()
+    if failures:
+        print(
+            'Finished with %d translation failure(s). Re-run to retry failed files.'
+            % len(failures),
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(1)
     print('Done :-)')
 
 

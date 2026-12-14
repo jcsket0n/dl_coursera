@@ -6,3 +6,6 @@ __pycache__/
 /*.egg-info/
 /.vscode/
 /venv/
+/downloads/
+cookies.txt
+translate_config.json

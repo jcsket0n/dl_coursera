@@ -63,6 +63,11 @@ Alternatively, you can download `dl_coursera` as a single executable from [https
 
    * `--quiz`: include quizzes
    * `--subtitles <languages>`: comma-separated subtitle language codes without spaces, e.g. `en,zh-CN`. Typical codes: `en`, `zh-CN`, `es`, `fr`, `de`, `pt-BR`, `ja`, `ko`, `ru`, `it`, `ar`, `hi`. Default: download the only available language; otherwise English if available.
+   * `--translate-to <lang>`: automatically produce bilingual subtitles (using official subtitles when available, otherwise translating via an OpenAI-compatible API) and bilingual reading/quiz HTML files (`*.<lang>.html`).
+   * `--translate-config <json>`: path to local JSON config for OpenAI translation (defaults to `./translate_config.json` if present; see `translate_config.example.json`).
+   * `--openai-base-url <url>`, `--openai-api-key <key>`, `--openai-model <model>`: OpenAI-compatible API settings (override config file and `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`).
+   * `--translate-only`: skip crawling/downloading and translate existing `.srt` and `.html` files under `--outdir` (or `--outdir/<slug>`). Does not require `--cookies`.
+   * `--translate-workers <n>` / `--force-translate`: control translation concurrency (default `2`) or force re-translation of existing bilingual files.
 
    ![](doc/run.png)
 
