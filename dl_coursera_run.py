@@ -18,6 +18,7 @@ from dl_coursera.lib.misc import (
     get_current_app_version,
 )
 from dl_coursera.lib.TaskScheduler import TaskScheduler
+from dl_coursera.CoursePortal import generate_portals
 from dl_coursera.Crawler import Crawler, login
 from dl_coursera.DLTaskGatherer import DLTaskGatherer
 from dl_coursera.Downloader import DownloaderBuiltin
@@ -304,6 +305,14 @@ def main():
         ),
     )
     parser.add_argument(
+        '--build-index',
+        action='store_true',
+        help=(
+            'skip crawling/downloading and generate/refresh the offline index.html '
+            'course portal under --outdir (or --outdir/<slug> if slug is provided)'
+        ),
+    )
+    parser.add_argument(
         '--translate-config',
         metavar='JSON_FILE',
         default=None,
@@ -373,7 +382,7 @@ def main():
             parser.error(
                 '--translate-only requires --translate-to LANG (e.g. --translate-to zh-CN)'
             )
-    else:
+    elif not args['build_index']:
         if not args['cookies']:
             parser.error('the following arguments are required: --cookies')
         if not args['slug']:
@@ -400,6 +409,21 @@ def main():
     outdir = args['outdir']
     slug = args['slug']
 
+    if args['build_index'] and not args['translate_only']:
+        config_logger(None)
+        target_dir = os.path.join(outdir, slug) if slug else outdir
+        if not os.path.isdir(target_dir):
+            parser.error('directory does not exist: %s' % target_dir)
+        generate_portals(
+            outdir,
+            target_dir=target_dir,
+            translator=translator,
+            target_lang=args['translate_to'],
+        )
+        sys.stderr.flush()
+        print('Done :-)')
+        return
+
     if args['translate_only']:
         config_logger(None)
         target_dir = os.path.join(outdir, slug) if slug else outdir
@@ -413,6 +437,12 @@ def main():
             translate_tasks,
             force=args['force_translate'],
             max_workers=args['translate_workers'],
+        )
+        generate_portals(
+            outdir,
+            target_dir=target_dir,
+            translator=translator,
+            target_lang=args['translate_to'],
         )
         sys.stderr.flush()
         if failures:
@@ -455,6 +485,13 @@ def main():
             force=args['force_translate'],
             max_workers=args['translate_workers'],
         )
+
+    generate_portals(
+        outdir,
+        soc=soc,
+        translator=translator,
+        target_lang=args['translate_to'],
+    )
 
     sys.stderr.flush()
     if failures:

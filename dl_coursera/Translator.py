@@ -845,9 +845,9 @@ def discover_local_translation_tasks(root_dir, target_lang):
                 }
             )
 
-        # Discover original .html files (skip already language-tagged *.zh-CN.html etc.)
+        # Discover original .html files (skip portal index.html and language-tagged *.zh-CN.html)
         for fname in filenames:
-            if not fname.endswith('.html'):
+            if not fname.endswith('.html') or fname == 'index.html':
                 continue
             if _HTML_LANG_RE.search(fname):
                 continue

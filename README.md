@@ -55,7 +55,7 @@ Alternatively, you can download `dl_coursera` as a single executable from [https
    dl_coursera --cookies path_of_the_cookies_file --outdir output_directory slug
    ```
 
-   For each course, a `playlist.m3u` file is generated in the course directory. It lists the downloaded videos and can be opened with VLC, mpv, or other video players.
+   For each course, a `playlist.m3u` file and an offline `index.html` course portal are generated in the course directory. You can double-click `index.html` directly in a browser (no local server required) to browse bilingual modules, watch videos with embedded bilingual subtitles, read translated materials, and open PDF attachments, or open `playlist.m3u` with VLC/mpv.
 
    ---
 
@@ -66,7 +66,8 @@ Alternatively, you can download `dl_coursera` as a single executable from [https
    * `--translate-to <lang>`: automatically produce bilingual subtitles (using official subtitles when available, otherwise translating via an OpenAI-compatible API) and bilingual reading/quiz HTML files (`*.<lang>.html`).
    * `--translate-config <json>`: path to local JSON config for OpenAI translation (defaults to `./translate_config.json` if present; see `translate_config.example.json`).
    * `--openai-base-url <url>`, `--openai-api-key <key>`, `--openai-model <model>`: OpenAI-compatible API settings (override config file and `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`).
-   * `--translate-only`: skip crawling/downloading and translate existing `.srt` and `.html` files under `--outdir` (or `--outdir/<slug>`). Does not require `--cookies`.
+   * `--translate-only`: skip crawling/downloading and translate existing `.srt` and `.html` files under `--outdir` (or `--outdir/<slug>`), then refresh `index.html`. Does not require `--cookies`.
+   * `--build-index`: generate/refresh the offline `index.html` portal for an already-downloaded course directory (no `--cookies` needed; add `--translate-to <lang>` if you also want bilingual sidebar titles).
    * `--translate-workers <n>` / `--force-translate`: control translation concurrency (default `2`) or force re-translation of existing bilingual files.
 
    ![](doc/run.png)
