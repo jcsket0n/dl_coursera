@@ -12,6 +12,22 @@ _IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico'}
 _SRT_FILE_RE = re.compile(r'^(\d+@)(?:\.([A-Za-z]{2,3}(?:[-_][A-Za-z0-9]+)?))?\.srt$')
 _HTML_LANG_RE = re.compile(r'^(.+?)\.([A-Za-z]{2,3}(?:[-_][A-Za-z0-9]+)?)\.html$')
 _PREFIX_RE = re.compile(r'^(\d+)@(.*)$')
+_UNTITLED_LESSON_RE = re.compile(r'^untitled(?:\s+lesson)?$', re.IGNORECASE)
+
+
+def _is_placeholder_lesson_title(title, module_title=None, total_lessons=1):
+    cleaned = (title or '').strip()
+    if not cleaned:
+        return True
+    if _UNTITLED_LESSON_RE.match(cleaned):
+        return True
+    if (
+        total_lessons == 1
+        and module_title
+        and cleaned.lower() == module_title.strip().lower()
+    ):
+        return True
+    return False
 
 
 def srt_to_vtt(srt_text):
@@ -228,7 +244,9 @@ def build_course_manifest_from_soc(course, course_dir, target_lang=None):
         m_dir = os.path.join(course_dir, '%02d@%s' % (m_idx + 1, m_slug))
         lessons_out = []
 
-        for l_idx, lesson in enumerate(module.get('lessons') or []):
+        module_title = module.get('name') or module['slug']
+        raw_lessons = module.get('lessons') or []
+        for l_idx, lesson in enumerate(raw_lessons):
             l_slug = _shorten_slug_value(lesson['slug'])
             l_dir = os.path.join(m_dir, '%02d@%s' % (l_idx + 1, l_slug))
             items_out = []
@@ -303,9 +321,16 @@ def build_course_manifest_from_soc(course, course_dir, target_lang=None):
                         )
 
             if items_out:
+                raw_lesson_title = lesson.get('name') or lesson['slug']
+                if _is_placeholder_lesson_title(
+                    raw_lesson_title,
+                    module_title=module_title,
+                    total_lessons=len(raw_lessons),
+                ):
+                    raw_lesson_title = ''
                 lessons_out.append(
                     {
-                        'title': lesson.get('name') or lesson['slug'],
+                        'title': raw_lesson_title,
                         'title_tr': '',
                         'items': items_out,
                     }
@@ -314,7 +339,7 @@ def build_course_manifest_from_soc(course, course_dir, target_lang=None):
         if lessons_out:
             modules_out.append(
                 {
-                    'title': module.get('name') or module['slug'],
+                    'title': module_title,
                     'title_tr': '',
                     'lessons': lessons_out,
                 }
@@ -448,10 +473,14 @@ def build_course_manifest_from_dir(course_dir, target_lang=None):
         if not os.path.isdir(m_dir):
             continue
         lessons_out = []
-        for l_name in sorted(os.listdir(m_dir)):
+        module_title = _pretty_dirname(m_name)
+        lesson_dirs = [
+            l_name
+            for l_name in sorted(os.listdir(m_dir))
+            if os.path.isdir(os.path.join(m_dir, l_name))
+        ]
+        for l_name in lesson_dirs:
             l_dir = os.path.join(m_dir, l_name)
-            if not os.path.isdir(l_dir):
-                continue
             items_out = []
             for it_name in sorted(os.listdir(l_dir)):
                 it_dir = os.path.join(l_dir, it_name)
@@ -459,9 +488,16 @@ def build_course_manifest_from_dir(course_dir, target_lang=None):
                     continue
                 items_out.extend(_scan_item_dir(it_dir, _pretty_dirname(it_name)))
             if items_out:
+                raw_lesson_title = _pretty_dirname(l_name)
+                if _is_placeholder_lesson_title(
+                    raw_lesson_title,
+                    module_title=module_title,
+                    total_lessons=len(lesson_dirs),
+                ):
+                    raw_lesson_title = ''
                 lessons_out.append(
                     {
-                        'title': _pretty_dirname(l_name),
+                        'title': raw_lesson_title,
                         'title_tr': '',
                         'items': items_out,
                     }
@@ -469,7 +505,7 @@ def build_course_manifest_from_dir(course_dir, target_lang=None):
         if lessons_out:
             modules_out.append(
                 {
-                    'title': _pretty_dirname(m_name),
+                    'title': module_title,
                     'title_tr': '',
                     'lessons': lessons_out,
                 }
@@ -707,6 +743,9 @@ _PORTAL_HTML_TEMPLATE = r"""<!DOCTYPE html>
     .lesson {
       margin: 6px 0 6px 8px;
     }
+    .lesson.lesson-flat {
+      margin: 4px 0 4px 2px;
+    }
     .lesson-title {
       font-size: 12px;
       font-weight: 600;
@@ -908,11 +947,23 @@ _PORTAL_HTML_TEMPLATE = r"""<!DOCTYPE html>
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .transcript-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 400;
     }
     .transcript-list {
+      position: relative;
       max-height: 36vh;
       overflow-y: auto;
       padding: 6px;
+    }
+    .transcript-list.hidden {
+      display: none;
     }
     .cue-row {
       display: flex;
@@ -1120,18 +1171,21 @@ _PORTAL_HTML_TEMPLATE = r"""<!DOCTYPE html>
             modVisible += lesVisibleItems.length;
 
             var lesDiv = document.createElement('div');
-            lesDiv.className = 'lesson';
             var lt = displayTitle(les);
-            var lesTitle = document.createElement('div');
-            lesTitle.className = 'lesson-title';
-            lesTitle.textContent = lt.main;
-            if (lt.sub) {
-              var lOrig = document.createElement('span');
-              lOrig.className = 'lesson-orig';
-              lOrig.textContent = lt.sub;
-              lesTitle.appendChild(lOrig);
+            var hasLessonTitle = !!(lt.main && lt.main.trim());
+            lesDiv.className = hasLessonTitle ? 'lesson' : 'lesson lesson-flat';
+            if (hasLessonTitle) {
+              var lesTitle = document.createElement('div');
+              lesTitle.className = 'lesson-title';
+              lesTitle.textContent = lt.main;
+              if (lt.sub) {
+                var lOrig = document.createElement('span');
+                lOrig.className = 'lesson-orig';
+                lOrig.textContent = lt.sub;
+                lesTitle.appendChild(lOrig);
+              }
+              lesDiv.appendChild(lesTitle);
             }
-            lesDiv.appendChild(lesTitle);
 
             lesVisibleItems.forEach(function (item) {
               var row = document.createElement('div');
@@ -1429,10 +1483,47 @@ _PORTAL_HTML_TEMPLATE = r"""<!DOCTYPE html>
             tBox.className = 'transcript-box';
             var tHead = document.createElement('div');
             tHead.className = 'transcript-header';
-            tHead.innerHTML = '<span>字幕全文（点击任意一句跳转视频）</span>';
+            var tTitle = document.createElement('span');
+            tTitle.textContent = '字幕全文（点击任意一句跳转视频）';
+            tHead.appendChild(tTitle);
+
+            var tActions = document.createElement('div');
+            tActions.className = 'transcript-actions';
+
+            var autoFollow = true;
+            var hoveringTranscript = false;
+            var btnFollow = document.createElement('button');
+            btnFollow.type = 'button';
+            btnFollow.className = 'btn speed-btn active';
+            btnFollow.textContent = '字幕区跟随';
+            btnFollow.title = '仅在字幕框内部滚动跟随，不会滚动视频画面';
+            btnFollow.addEventListener('click', function () {
+              autoFollow = !autoFollow;
+              btnFollow.classList.toggle('active', autoFollow);
+            });
+            tActions.appendChild(btnFollow);
+
+            var btnToggleTrans = document.createElement('button');
+            btnToggleTrans.type = 'button';
+            btnToggleTrans.className = 'btn';
+            btnToggleTrans.textContent = '收起';
+            btnToggleTrans.addEventListener('click', function () {
+              var hidden = transcriptList.classList.toggle('hidden');
+              btnToggleTrans.textContent = hidden ? '展开' : '收起';
+            });
+            tActions.appendChild(btnToggleTrans);
+
+            tHead.appendChild(tActions);
             tBox.appendChild(tHead);
             tBox.appendChild(transcriptList);
             box.appendChild(tBox);
+
+            transcriptList.addEventListener('mouseenter', function () {
+              hoveringTranscript = true;
+            });
+            transcriptList.addEventListener('mouseleave', function () {
+              hoveringTranscript = false;
+            });
 
             var lastCueIdx = -1;
             video.addEventListener('timeupdate', function () {
@@ -1450,8 +1541,25 @@ _PORTAL_HTML_TEMPLATE = r"""<!DOCTYPE html>
                 rows.forEach(function (r, idx) {
                   r.classList.toggle('active-cue', idx === found);
                 });
-                if (found >= 0 && rows[found]) {
-                  rows[found].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                if (
+                  found >= 0 &&
+                  rows[found] &&
+                  autoFollow &&
+                  !hoveringTranscript &&
+                  !transcriptList.classList.contains('hidden')
+                ) {
+                  // Scroll ONLY inside transcriptList; never call scrollIntoView()
+                  // which would also scroll the outer .video-pane and push the video off-screen.
+                  var listRect = transcriptList.getBoundingClientRect();
+                  var rowRect = rows[found].getBoundingClientRect();
+                  var targetTop =
+                    transcriptList.scrollTop +
+                    (rowRect.top - listRect.top) -
+                    (listRect.height - rowRect.height) / 2;
+                  transcriptList.scrollTo({
+                    top: Math.max(0, targetTop),
+                    behavior: 'smooth',
+                  });
                 }
               }
             });
@@ -1546,6 +1654,7 @@ def write_course_portal(
     course=None,
     translator=None,
     target_lang=None,
+    title_cache_path=None,
 ):
     """Build and write <course_dir>/index.html atomically."""
     course_dir = os.path.abspath(course_dir)
@@ -1557,12 +1666,11 @@ def write_course_portal(
         manifest = build_course_manifest_from_dir(course_dir, target_lang=target_lang)
 
     if translator is not None and target_lang:
-        cache_dir = os.path.join(course_dir, '.cache')
-        cache_path = (
-            os.path.join(cache_dir, f'titles.{target_lang}.json')
-            if os.path.isdir(cache_dir)
-            else None
-        )
+        cache_path = title_cache_path
+        if cache_path is None:
+            cache_dir = os.path.join(course_dir, '.cache')
+            if os.path.isdir(cache_dir):
+                cache_path = os.path.join(cache_dir, f'titles.{target_lang}.json')
         translate_manifest_titles(
             manifest, translator, target_lang, cache_path=cache_path
         )
@@ -1663,15 +1771,24 @@ def generate_portals(
             generated.append(out_path)
         elif soc['type'] == 'Spec':
             spec_dir = os.path.join(outdir, soc['slug'])
+            spec_cache_dir = os.path.join(spec_dir, '.cache')
             courses_info = []
             for idx, course in enumerate(soc.get('courses') or []):
                 sub_name = '%02d@%s' % (idx + 1, course['slug'])
                 course_dir = os.path.join(spec_dir, sub_name)
+                title_cache_path = (
+                    os.path.join(
+                        spec_cache_dir, f'titles.{course["slug"]}.{target_lang}.json'
+                    )
+                    if target_lang and os.path.isdir(spec_cache_dir)
+                    else None
+                )
                 out_path, manifest = write_course_portal(
                     course_dir,
                     course=course,
                     translator=translator,
                     target_lang=target_lang,
+                    title_cache_path=title_cache_path,
                 )
                 generated.append(out_path)
                 courses_info.append(

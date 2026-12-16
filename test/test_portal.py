@@ -163,3 +163,53 @@ class TestCoursePortal(unittest.TestCase):
                     os.path.join(tmpdir, 'elec-spec', '01@course-one', 'index.html')
                 )
             )
+
+    def test_hides_untitled_and_duplicate_lessons_and_avoids_scroll_into_view(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            course_dir = os.path.join(tmpdir, 'pcb-course')
+            lec1_dir = os.path.join(
+                course_dir, '01@mod-a', '01@untitled-lesson', '01@vid-a'
+            )
+            lec2_dir = os.path.join(course_dir, '02@mod-b', '01@mod-b', '01@vid-b')
+            os.makedirs(lec1_dir)
+            os.makedirs(lec2_dir)
+            for d in (lec1_dir, lec2_dir):
+                with open(os.path.join(d, '01@.mp4'), 'wb') as f:
+                    f.write(b'mp4')
+
+            course = Course(id_='c1', name='PCB Course', slug='pcb-course')
+
+            mod1 = CourseMaterialModule(id_='m1', name='Foundations', slug='mod-a')
+            les1 = CourseMaterialLesson(
+                id_='l1', name='Untitled Lesson', slug='untitled-lesson'
+            )
+            lec1 = CourseMaterialLecture(id_='lec1', name='Video A', slug='vid-a')
+            lec1['videos'].append(Video(url_video='https://example.com/a.mp4'))
+            les1['items'].append(lec1)
+            mod1['lessons'].append(les1)
+
+            mod2 = CourseMaterialModule(id_='m2', name='AC Motor Designs', slug='mod-b')
+            les2 = CourseMaterialLesson(id_='l2', name='AC Motor Designs', slug='mod-b')
+            lec2 = CourseMaterialLecture(id_='lec2', name='Video B', slug='vid-b')
+            lec2['videos'].append(Video(url_video='https://example.com/b.mp4'))
+            les2['items'].append(lec2)
+            mod2['lessons'].append(les2)
+
+            course['modules'].extend([mod1, mod2])
+
+            stub = _StubTitleTranslator()
+            out_path, manifest = write_course_portal(
+                course_dir, course=course, translator=stub, target_lang='zh-CN'
+            )
+            # Both placeholder lessons should have empty titles and NOT be translated.
+            self.assertEqual(manifest['modules'][0]['lessons'][0]['title'], '')
+            self.assertEqual(manifest['modules'][0]['lessons'][0]['title_tr'], '')
+            self.assertEqual(manifest['modules'][1]['lessons'][0]['title'], '')
+            self.assertEqual(manifest['modules'][1]['lessons'][0]['title_tr'], '')
+            sent_texts = [t for batch in stub.calls for t in batch]
+            self.assertNotIn('Untitled Lesson', sent_texts)
+
+            with open(out_path, 'r', encoding='UTF-8') as f:
+                html = f.read()
+            self.assertNotIn('.scrollIntoView(', html)
+            self.assertIn('transcriptList.scrollTo(', html)
