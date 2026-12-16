@@ -284,8 +284,13 @@ def build_course_manifest_from_soc(course, course_dir, target_lang=None):
                                 'attachments': attachments if v_idx == 0 else [],
                             }
                         )
-                elif it_type in ('Supplement', 'Quiz'):
-                    kind = 'quiz' if it_type == 'Quiz' else 'reading'
+                elif it_type in ('Supplement', 'Quiz', 'Peer'):
+                    if it_type == 'Quiz':
+                        kind = 'quiz'
+                    elif it_type == 'Peer':
+                        kind = 'assignment'
+                    else:
+                        kind = 'reading'
                     cml_items = [
                         sub
                         for sub in (item.get('items') or [])
@@ -417,14 +422,17 @@ def build_course_manifest_from_dir(course_dir, target_lang=None):
                 continue
             _, orig_title = _read_html_title_pair(orig or primary)
             title = orig_title or fallback_name
-            # Detect quiz heuristically from HTML class
+            # Detect quiz or peer assignment heuristically from HTML class
             kind = 'reading'
             try:
                 with open(
                     orig or primary, 'r', encoding='UTF-8', errors='replace'
                 ) as f:
-                    if 'quiz-options' in f.read(8192):
+                    snippet = f.read(8192)
+                    if 'quiz-options' in snippet:
                         kind = 'quiz'
+                    elif 'peer-assignment' in snippet:
+                        kind = 'assignment'
             except OSError:
                 pass
             items.append(
@@ -1029,6 +1037,7 @@ _PORTAL_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <button type="button" class="filter-btn active" data-filter="all">全部</button>
           <button type="button" class="filter-btn" data-filter="video">🎬 视频</button>
           <button type="button" class="filter-btn" data-filter="reading">📖 阅读</button>
+          <button type="button" class="filter-btn" data-filter="assignment">🛠️ 作业</button>
           <button type="button" class="filter-btn" data-filter="quiz">📝 测验</button>
           <button type="button" class="filter-btn" data-filter="todo">未学</button>
         </div>
@@ -1108,6 +1117,7 @@ _PORTAL_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       function kindIcon(kind) {
         if (kind === 'video') return '🎬';
+        if (kind === 'assignment') return '🛠️';
         if (kind === 'quiz') return '📝';
         return '📖';
       }

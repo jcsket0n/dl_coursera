@@ -4,6 +4,7 @@
 
 - [x] Download lectures (videos, subtitles, slides)
 - [x] Download reading materials
+- [x] Download peer-graded hands-on assignments (instructions, rubrics, and attached PDFs/files)
 - [x] Download quizzes
 - [ ] Download jupyter notebooks
 - [x] Generate a playlist for each course

@@ -166,6 +166,8 @@ class DLTaskGatherer:
                     self._gather_lecture(item, _i)
                 elif item['type'] == 'Supplement':
                     self._gather_supplement(item, _i)
+                elif item['type'] == 'Peer':
+                    self._gather_peer(item, _i)
                 elif item['type'] == 'Quiz':
                     self._gather_quiz(item, _i)
 
@@ -305,6 +307,9 @@ class DLTaskGatherer:
 
     def _gather_quiz(self, quiz, i):
         self._gather_supplement(quiz, i)
+
+    def _gather_peer(self, peer, i):
+        self._gather_supplement(peer, i)
 
     def _gather_cml(self, cml, i, supplement):
         import bs4

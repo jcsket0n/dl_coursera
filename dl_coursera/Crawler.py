@@ -23,6 +23,11 @@ QUIZ_TYPE_NAMES = [
     'assessOpenSinglePage',
 ]
 
+PEER_TYPE_NAMES = [
+    'peer',
+    'phasedPeer',
+]
+
 URL_GRAPHQL_GATEWAY = URL_ROOT + '/graphql-gateway'
 
 GRAPHQL_START_ATTEMPT = r'''
@@ -544,7 +549,6 @@ class Crawler:
                 typeName = _['contentSummary']['typeName']
                 if typeName in [
                     'exam',
-                    'phasedPeer',
                     'discussionPrompt',
                     'gradedProgramming',
                     'programming',
@@ -554,7 +558,10 @@ class Crawler:
                 ]:
                     continue
 
-                if typeName not in ['lecture', 'supplement'] + QUIZ_TYPE_NAMES:
+                if (
+                    typeName
+                    not in ['lecture', 'supplement'] + QUIZ_TYPE_NAMES + PEER_TYPE_NAMES
+                ):
                     logging.warning(
                         '[crawl_course] unknown typeName=%s\n%s' % (typeName, _)
                     )
@@ -570,6 +577,10 @@ class Crawler:
                     )
                 elif typeName == 'supplement':
                     id2item[_['id']] = CourseMaterialSupplement(
+                        id_=_['id'], name=_['name'], slug=_['slug']
+                    )
+                elif typeName in PEER_TYPE_NAMES:
+                    id2item[_['id']] = CourseMaterialPeer(
                         id_=_['id'], name=_['name'], slug=_['slug']
                     )
                 elif typeName in QUIZ_TYPE_NAMES and self._include_quiz:
@@ -614,6 +625,8 @@ class Crawler:
                             crawl_lecture(course=course, lecture=item)
                         elif item['type'] == 'Supplement':
                             crawl_supplement(course=course, supplement=item)
+                        elif item['type'] == 'Peer':
+                            crawl_peer(course=course, peer=item)
                         elif item['type'] == 'Quiz':
                             crawl_quiz(course=course, quiz=item)
 
@@ -918,6 +931,170 @@ class Crawler:
             quiz['items'].append(
                 CourseMaterialSupplementItemCML(html=html, assets=assets)
             )
+
+        def _get_uid():
+            if self._uid is not None:
+                return self._uid
+            d = Crawler._get(sess, URL_MY_USER_ID)
+            elements = d.get('elements') or []
+            if not elements or not elements[0].get('id'):
+                raise UserIDNotFoundException()
+            self._uid = str(elements[0]['id'])
+            return self._uid
+
+        def _peer_content_to_html(course, content):
+            if not isinstance(content, dict):
+                return '', []
+            type_name = content.get('typeName')
+            definition = content.get('definition') or {}
+            if type_name == 'cml' and definition.get('value') is not None:
+                cml = CML(definition['value'])
+                return _cook_cml_parts(course, cml)
+            renderable = (definition.get('renderableHtmlWithMetadata') or {}).get(
+                'renderableHtml'
+            )
+            if renderable:
+                return renderable, []
+            if isinstance(definition.get('value'), str):
+                return '<p>%s</p>' % html_lib.escape(definition['value']), []
+            return '', []
+
+        def _peer_assignment_to_html(course, data):
+            html = ['<div class="peer-assignment">']
+            assets = []
+
+            elements = data.get('elements') or []
+            instructions = (elements[0].get('instructions') or {}) if elements else {}
+
+            intro_html, intro_assets = _peer_content_to_html(
+                course, instructions.get('introduction')
+            )
+            if intro_html:
+                html.append('<div class="peer-introduction">%s</div>' % intro_html)
+            assets += intro_assets
+
+            for section in instructions.get('sections') or []:
+                sec_title = section.get('title')
+                sec_html, sec_assets = _peer_content_to_html(
+                    course, section.get('content')
+                )
+                if sec_title or sec_html:
+                    html.append('<div class="peer-section">')
+                    if sec_title:
+                        html.append('<h3>%s</h3>' % html_lib.escape(str(sec_title)))
+                    if sec_html:
+                        html.append(sec_html)
+                    html.append('</div>')
+                assets += sec_assets
+
+            linked = data.get('linked') or {}
+
+            sub_schemas = linked.get('onDemandPeerSubmissionSchemas.v1') or []
+            sub_parts = (
+                (sub_schemas[0].get('submissionSchema') or {}).get('parts') or []
+                if sub_schemas
+                else []
+            )
+            if sub_parts:
+                part_blocks = []
+                for part in sub_parts:
+                    p_html, p_assets = _peer_content_to_html(course, part.get('prompt'))
+                    assets += p_assets
+                    if p_html:
+                        part_blocks.append('<div class="peer-part">%s</div>' % p_html)
+                if part_blocks:
+                    html.append(
+                        '<div class="peer-submission"><h3>Submission</h3>%s</div>'
+                        % '\n'.join(part_blocks)
+                    )
+
+            rev_schemas = linked.get('onDemandPeerReviewSchemas.v1') or []
+            rev_parts = (
+                (rev_schemas[0].get('reviewSchema') or {}).get('parts') or []
+                if rev_schemas
+                else []
+            )
+            if rev_parts:
+                rev_blocks = []
+                for part in rev_parts:
+                    p_html, p_assets = _peer_content_to_html(course, part.get('prompt'))
+                    assets += p_assets
+                    options = ((part.get('details') or {}).get('definition') or {}).get(
+                        'options'
+                    ) or []
+                    opt_html = []
+                    for opt in options:
+                        pts = opt.get('points')
+                        desc_html, desc_assets = _peer_content_to_html(
+                            course, opt.get('display')
+                        )
+                        assets += desc_assets
+                        if desc_html or pts is not None:
+                            pts_prefix = (
+                                '<strong>%s pts:</strong> ' % html_lib.escape(str(pts))
+                                if pts is not None
+                                else ''
+                            )
+                            opt_html.append('<li>%s%s</li>' % (pts_prefix, desc_html))
+                    block = ''
+                    if p_html:
+                        block += p_html
+                    if opt_html:
+                        block += '<ul>%s</ul>' % '\n'.join(opt_html)
+                    if block:
+                        rev_blocks.append(
+                            '<div class="peer-review-part">%s</div>' % block
+                        )
+                if rev_blocks:
+                    html.append(
+                        '<div class="peer-review"><h3>Peer Review Criteria</h3>%s</div>'
+                        % '\n'.join(rev_blocks)
+                    )
+
+            html.append('</div>')
+
+            unique_assets = []
+            seen = set()
+            for asset in assets:
+                if asset['id'] not in seen:
+                    seen.add(asset['id'])
+                    unique_assets.append(asset)
+
+            return '\n'.join(html), unique_assets
+
+        @ts.register_task(
+            priority=PRIO_COURSE_MATERIAL,
+            ttl=3,
+            format_kwargs=lambda _: format_dict(
+                {'course': _['course']['slug'], 'peer': _['peer']['slug']}
+            ),
+        )
+        def crawl_peer(*, course, peer):
+            try:
+                uid = _get_uid()
+                d = Crawler._get(
+                    sess, URL_PEER_ASSIGNMENT(uid, course['id'], peer['id'])
+                )
+            except BadResponseException as e:
+                logging.warning(
+                    '[crawl_peer] failed to fetch peer assignment %s: %s',
+                    peer['slug'],
+                    e,
+                )
+                return
+
+            elements = d.get('elements') or []
+            if not elements:
+                logging.warning(
+                    '[crawl_peer] empty instructions for peer: %s', peer['slug']
+                )
+                return
+
+            html, assets = _peer_assignment_to_html(course, d)
+            if html:
+                peer['items'].append(
+                    CourseMaterialSupplementItemCML(html=html, assets=assets)
+                )
 
         def crawl_assets(ids):
             if len(ids) == 0:

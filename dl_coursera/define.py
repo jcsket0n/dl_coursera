@@ -4,6 +4,7 @@ from .lib.MyDict import MyDict
 
 URL_ROOT = 'https://www.coursera.org'
 COURSE_0 = 'learning-how-to-learn'
+URL_MY_USER_ID = URL_ROOT + '/api/adminUserPermissions.v1?q=my'
 
 
 def URL_SPEC(slug):
@@ -75,6 +76,19 @@ def URL_SUPPLEMENT(id_course, id_supplement):
         + '/api/onDemandSupplements.v1/{}~{}?includes=asset&fields=openCourseAssets.v1(typeName)%2CopenCourseAssets.v1(definition)'.format(
             id_course, id_supplement
         )
+    )
+
+
+def URL_PEER_ASSIGNMENT(uid, id_course, id_item):
+    return (
+        URL_ROOT
+        + '/api/onDemandPeerAssignmentInstructions.v1/?q=latest'
+        + '&userId={}&courseId={}&itemId={}'.format(uid, id_course, id_item)
+        + '&includes=gradingMetadata,reviewSchemas,submissionSchemas'
+        + '&fields=instructions,'
+        + 'onDemandPeerAssignmentGradingMetadata.v1(requiredAuthoredReviewCount,isMentorGraded,assignmentDetails),'
+        + 'onDemandPeerReviewSchemas.v1(reviewSchema),'
+        + 'onDemandPeerSubmissionSchemas.v1(submissionSchema)'
     )
 
 
@@ -222,6 +236,17 @@ class CourseMaterialQuiz(MyDict):
         super().__init__()
 
         self['type'] = 'Quiz'
+        self['id'] = id_
+        self['name'] = name
+        self['slug'] = slug
+        self['items'] = []
+
+
+class CourseMaterialPeer(MyDict):
+    def __init__(self, *, id_=None, name=None, slug=None):
+        super().__init__()
+
+        self['type'] = 'Peer'
         self['id'] = id_
         self['name'] = name
         self['slug'] = slug
